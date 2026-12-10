@@ -1,6 +1,6 @@
 {
-  "name": "반짝 하엘이 놀이터",
-  "short_name": "하엘이 놀이터",
+  "name": "반짝 놀이터",
+  "short_name": "반짝 놀이터",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
@@ -8,6 +8,8 @@
   "background_color": "#FFF0F6",
   "theme_color": "#FFF0F6",
   "lang": "ko",
+  "description": "아이와 함께 노는 색칠·한글·숫자·역할 놀이터. 광고 없음, 인터넷 없이도 놀 수 있어요.",
+  "categories": ["education", "kids", "games"],
   "icons": [
     { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
     { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
