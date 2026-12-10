@@ -1291,14 +1291,27 @@ const SND = (() => {
   const MAP = (typeof VOICE_MAP !== 'undefined') ? VOICE_MAP : {};
   const key = s => s.replace(/[!?.~]+$/g, '').replace(/\s+/g, ' ').trim();
   const segs = t => (String(t).match(/[^!?.]+[!?.]*/g) || []).map(s => s.trim()).filter(Boolean);
-  const bufs = {}, loading = {};
+  // 풀어 둔 목소리는 최근 80개만 들고 있음. 전에는 한 번 말한 문장을 끝없이 쌓아 두어
+  // 오래 놀수록 메모리가 늘었다(문장 하나 평균 0.22MB, 690개 전부면 약 153MB — 12-10 밤 실측). 밀려난 것은 다시 쓸 때 캐시에서 새로 읽음.
+  const bufs = new Map(), loading = {}, BUF_MAX = 80;
   const miss = new Set();
   function load(id) {
-    if (bufs[id]) return Promise.resolve(bufs[id]);
+    const hit = bufs.get(id);
+    if (hit) { bufs.delete(id); bufs.set(id, hit); return Promise.resolve(hit); } // 쓴 것은 맨 뒤로(최근)
     if (loading[id]) return loading[id];
     const a = ctx(); if (!a) return Promise.reject();
-    return loading[id] = fetch(`v/${id}.m4a`).then(r => { if (!r.ok) throw 0; return r.arrayBuffer(); })
-      .then(b => new Promise((res, rej) => a.decodeAudioData(b, res, rej))).then(b => (bufs[id] = b)).catch(e => { delete loading[id]; throw e; });
+    return loading[id] = grabFile(`v/${id}.m4a`)
+      .then(b => new Promise((res, rej) => a.decodeAudioData(b, res, rej)))
+      .then(b => { delete loading[id]; bufs.set(id, b); while (bufs.size > BUF_MAX) bufs.delete(bufs.keys().next().value); return b; })
+      .catch(e => { delete loading[id]; throw e; });
+  }
+  // 소리 파일 받기: 8초 안에 안 오면 그만둠. 전에는 망이 멈춰 응답이 안 오면 그 문장이 «받는 중»으로 남아,
+  // 망이 돌아와도 다시 열 때까지 그 문장만 소리가 안 났음(동물 소리도 같음)
+  function grabFile(url) {
+    const ab = typeof AbortController === 'function' ? new AbortController() : null;
+    let slow = false; const tm = setTimeout(() => { slow = true; ab && ab.abort(); }, 8000);
+    return fetch(url, ab ? { signal: ab.signal } : undefined).then(r => { if (!r.ok) throw 0; return r.arrayBuffer(); })
+      .then(b => { clearTimeout(tm); return b; }, e => { clearTimeout(tm); throw slow ? 'slow' : e; });
   }
   let playing = [], token = 0;
   function stopVoice() { playing.forEach(s => { try { s.stop(); } catch (e) {} }); playing = []; token++; duck(false); }
@@ -1313,7 +1326,7 @@ const SND = (() => {
       let t = a.currentTime + .03; duck(true);
       list.forEach(b => { const s = a.createBufferSource(); s.buffer = b; s.connect(voiceBus); s.start(t); playing.push(s); t += b.duration + .06; });
       setTimeout(() => { if (my === token) duck(false); }, (t - a.currentTime) * 1000 + 100);
-    }).catch(() => { if (my === token) ttsFallback(text); });
+    }).catch(e => { if (my === token && e !== 'slow') ttsFallback(text); }); // 늦게 포기한 문장은 뒤늦게 읽지 않음
     return true;
   }
   let koVoice = null;
@@ -1335,7 +1348,7 @@ const SND = (() => {
   }
   const bufs2 = {};
   function load2(url) {
-    return bufs2[url] ||= fetch(url).then(r => { if (!r.ok) throw 0; return r.arrayBuffer(); }).then(b => new Promise((res, rej) => ctx().decodeAudioData(b, res, rej))).catch(e => { delete bufs2[url]; throw e; });
+    return bufs2[url] ||= grabFile(url).then(b => new Promise((res, rej) => ctx().decodeAudioData(b, res, rej))).catch(e => { delete bufs2[url]; throw e; });
   }
   function say(t) {
     if (!on()) return;
@@ -1353,7 +1366,7 @@ const SND = (() => {
     for (let k = 0; k < 2; k++) next();
   }
   if (Object.keys(MAP).length && location.protocol.startsWith('http')) setTimeout(prefetch, 15000);
-  return { fx, music, theme, song: () => songName, say, ctx, segs, key, miss, stopVoice, clip };
+  return { fx, music, theme, song: () => songName, say, ctx, segs, key, miss, stopVoice, clip, cached: () => bufs.size };
 })();
 
 </script>
@@ -2332,7 +2345,8 @@ PICTURES.unshift(...FRIEND_PICTURES);
     if (!v || typeof v !== 'object' || Array.isArray(v)) { delete S.pics[id]; continue; }
     if (!v.f || typeof v.f !== 'object' || Array.isArray(v.f)) v.f = {};
     for (const i of Object.keys(v.f)) if (typeof v.f[i] !== 'string') delete v.f[i];
-    v.p = Array.isArray(v.p) ? v.p.filter(r => r && typeof r === 'object' && typeof r.c === 'string' && typeof r.d === 'string') : [];
+    v.p = Array.isArray(v.p) ? v.p.filter(r => r && typeof r === 'object' && typeof r.c === 'string' && typeof r.d === 'string' && /^M[-0-9., QLl]+$/.test(r.d)) : []; // 붓 자국은 이 앱이 만드는 꼴(M·Q·L·l 과 숫자)만
+    v.p.forEach(r => { if (typeof r.w !== 'number' || !(r.w > 0 && r.w <= 60)) r.w = 18; });
   }
   if (S.best) for (const k of Object.keys(S.best)) if (typeof S.best[k] !== 'number' || !isFinite(S.best[k])) delete S.best[k];
   if (S.scene) S.scene.items = S.scene.items.filter(it => Array.isArray(it) && it.length >= 3 && it.slice(0, 3).every(n => typeof n === 'number' && isFinite(n)))
@@ -2357,7 +2371,7 @@ PICTURES.unshift(...FRIEND_PICTURES);
       const t = db.transaction('img', mode), q = fn(t.objectStore('img'));
       t.oncomplete = () => res(q && q.result); t.onerror = t.onabort = () => rej(t.error);
     }));
-    return { put: (k, v) => run('readwrite', s => s.put(v, k)), get: k => run('readonly', s => s.get(k)), del: k => run('readwrite', s => s.delete(k)) };
+    return { put: (k, v) => run('readwrite', s => s.put(v, k)), get: k => run('readonly', s => s.get(k)), del: k => run('readwrite', s => s.delete(k)), clear: () => run('readwrite', s => s.clear()) };
   })();
   const GIMG = {};
   const imgOf = it => it.img ? Promise.resolve(it.img) : GIMG[it.t] ? Promise.resolve(GIMG[it.t]) : IDB.get('g' + it.t).then(v => (v && (GIMG[it.t] = v)) || '').catch(() => '');
@@ -2365,12 +2379,25 @@ PICTURES.unshift(...FRIEND_PICTURES);
   S.gallery.forEach(it => { if (it.img) { const v = it.img; IDB.put('g' + it.t, v).then(() => { GIMG[it.t] = v; delete it.img; persist(); }).catch(() => {}); } });
 
   let saveT;
+  // 저장할 자리가 모자랄 때 저장본에서만 붓 자국을 뺄 그림들(화면과 이번 실행의 메모리에는 그대로 있음)
+  const slimIds = new Set();
+  const slimCopy = () => ({ ...S, pics: Object.fromEntries(Object.entries(S.pics).map(([id, v]) => [id, slimIds.has(id) ? { f: v.f, p: [] } : v])) });
   function writeNow() {
     clearTimeout(saveT);
-    try { localStorage.setItem(KEY, JSON.stringify(S)); return; } catch (e) {}
+    try { localStorage.setItem(KEY, JSON.stringify(slimIds.size ? slimCopy() : S)); return; } catch (e) {}
     // 용량이 부족하면 예전 방식으로 남아 있던 그림부터 비우고 한 번 더
     S.gallery.forEach(it => { if (it.img) { GIMG[it.t] = it.img; delete it.img; } });
-    try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {}
+    try { localStorage.setItem(KEY, JSON.stringify(slimIds.size ? slimCopy() : S)); return; } catch (e) {}
+    // 그래도 안 들어가면(붓 자국이 아주 많이 쌓였을 때): 붓 자국이 가장 큰 그림부터 저장본에서 빼며 다시 넣음.
+    // 전에는 여기서 조용히 포기해, 그 뒤로 받은 별·진행이 다음에 열면 전부 사라졌음. 칸 색칠·별·스티커·기록은 끝까지 남김.
+    try {
+      const size = id => S.pics[id].p.reduce((n, r) => n + (r.d ? r.d.length : 0) + 30, 0);
+      const order = Object.keys(S.pics).filter(id => !slimIds.has(id) && S.pics[id].p.length).sort((a, b) => size(b) - size(a));
+      for (const id of order) {
+        slimIds.add(id);
+        try { localStorage.setItem(KEY, JSON.stringify(slimCopy())); return; } catch (e) {}
+      }
+    } catch (e) {}
   }
   function persist() { clearTimeout(saveT); saveT = setTimeout(writeNow, 250); }
   addEventListener('pagehide', writeNow);
@@ -2480,12 +2507,13 @@ PICTURES.unshift(...FRIEND_PICTURES);
     say(p.name);
   }
 
+  const stageEl = $('#stage');
   function fitArt() {
-    const r = $('#stage').getBoundingClientRect(); if (!r.width || !r.height) return;
+    const r = stageEl.getBoundingClientRect(); if (!r.width || !r.height) return;
     const k = Math.min((r.width - 12) / 400, (r.height - 14) / 480);
     art.style.width = Math.floor(400 * k) + 'px'; art.style.height = Math.floor(480 * k) + 'px';
   }
-  try { new ResizeObserver(fitArt).observe($('#stage')); } catch (e) { addEventListener('resize', fitArt); }
+  try { new ResizeObserver(fitArt).observe(stageEl); } catch (e) { addEventListener('resize', fitArt); }
 
   function buildPalette() {
     const pal = $('#palette'); pal.innerHTML = '';
@@ -2502,6 +2530,7 @@ PICTURES.unshift(...FRIEND_PICTURES);
   function markPalette() { document.querySelectorAll('.sw').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === color)); }
 
   function setTool(t) {
+    if (drawing) endDraw();
     tool = t;
     document.querySelectorAll('.tool').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === t));
     $('#sizes').hidden = t !== 'brush';
@@ -2590,7 +2619,7 @@ PICTURES.unshift(...FRIEND_PICTURES);
     drawing.el.setAttribute('d', smooth(drawing.pts));
   });
   const endDraw = e => {
-    if (!drawing || e.pointerId !== drawing.id) return;
+    if (!drawing || (e && e.pointerId !== drawing.id)) return;
     const d = drawing.pts.length > 1 ? smooth(drawing.pts) : drawing.el.getAttribute('d');
     drawing.rec.d = d; drawing.el.setAttribute('d', d);
     st.p.push(drawing.rec); undo.push({ t: 'p' }); drawing = null; changed = true; persist();
@@ -2610,6 +2639,7 @@ PICTURES.unshift(...FRIEND_PICTURES);
   }
 
   $('#undoBtn').onclick = () => {
+    endDraw(); // 다른 손가락으로 붓질하는 중이면 그 획부터 마무리(안 그러면 화면의 획과 저장된 획이 어긋남)
     const u = undo.pop();
     if (!u) { tone(300, .1); return; }
     if (u.t === 'f') setFill(u.i, u.prev);
@@ -2627,6 +2657,7 @@ PICTURES.unshift(...FRIEND_PICTURES);
     tone(440);
     modal(`<h3>모두 지울까요?</h3><div class="row"><button class="candy" id="mYes">네, 지울래요</button><button class="candy mint" id="mNo">아니요</button></div>`);
     $('#mYes').onclick = () => {
+      endDraw(); slimIds.delete(cur.id);
       undo.push({ t: 'clr', f: { ...st.f }, p: [...st.p] });
       st.f = {}; st.p = [];
       artG.querySelectorAll('[data-i]').forEach(el => el.setAttribute('fill', '#FFFFFF'));
@@ -2674,12 +2705,13 @@ PICTURES.unshift(...FRIEND_PICTURES);
     }
     tada(); confetti();
     let img = '';
+    const pic = cur, wasChanged = changed; // 그림을 만드는 동안 다른 그림을 열어도 별·내 그림은 이 그림 것으로
     try { img = await toImage(640); } catch (e) {}
-    const earned = changed || !S.done[cur.id];
-    if (earned) { S.stars++; S.done[cur.id] = true; changed = false; }
+    const earned = wasChanged || !S.done[pic.id];
+    if (earned) { S.stars++; S.done[pic.id] = true; if (cur === pic) changed = false; }
     say(earned ? '와! 정말 예뻐요! 별을 받았어요!' : '와! 정말 예뻐요!');
     if (img) {
-      const t = Date.now(); GIMG[t] = img; S.gallery.unshift({ id: cur.id, t });
+      const t = Date.now(); GIMG[t] = img; S.gallery.unshift({ id: pic.id, t });
       IDB.put('g' + t, img).catch(() => {});
       while (S.gallery.length > 40) { const old = S.gallery.pop(); IDB.del('g' + old.t).catch(() => {}); delete GIMG[old.t]; }
     }
@@ -2687,7 +2719,7 @@ PICTURES.unshift(...FRIEND_PICTURES);
     const rating = cover >= .85 ? 3 : cover >= .5 ? 2 : 1;
     celebrate({ title: earned ? '별 하나 받았어요!' : '정말 예뻐요!', rating, sticker: earned,
       line: rating < 3 ? '빈 곳을 더 칠하면 별 세 개!' : '빈틈없이 칠했어요!',
-      extra: img ? `<img src="${img}" alt="${cur.name} 색칠 완성 그림"><p class="hint">내 그림에 넣어 두었어요</p>` : '',
+      extra: img ? `<img src="${img}" alt="${pic.name} 색칠 완성 그림"><p class="hint">내 그림에 넣어 두었어요</p>` : '',
       buttons: [['mMore', '계속 칠하기', 'mint'], ['mOther', '다른 그림', '']] });
     $('#mMore').onclick = () => { tone(660); closeModal(); };
     $('#mOther').onclick = () => { tone(660); closeModal(); goHome(); };
@@ -2836,7 +2868,7 @@ PICTURES.unshift(...FRIEND_PICTURES);
     };
     setTimeout(tick, 1200 + Math.random() * 2000);
   }
-  window.APP = { $, S, celebrate, grade, persist, flush: writeNow, nameCall, nameSubj, drawGreet: () => drawGreet(), toast, anim, blinker, tone, say, confetti, show, modal, closeModal, sparkle, goHub, COLORS, SPECIALS, fx: SND.fx, data: {}, epoch: () => EPOCH, bump: () => ++EPOCH, cur: '', hubHooks: [] };
+  window.APP = { $, S, celebrate, grade, persist, flush: writeNow, clearImages: () => { for (const k of Object.keys(GIMG)) delete GIMG[k]; slimIds.clear(); return IDB.clear().catch(() => {}); }, nameCall, nameSubj, drawGreet: () => drawGreet(), toast, anim, blinker, tone, say, confetti, show, modal, closeModal, sparkle, goHub, COLORS, SPECIALS, fx: SND.fx, data: {}, epoch: () => EPOCH, bump: () => ++EPOCH, cur: '', hubHooks: [] };
   // 메인 화면에 돌아올 때마다 다시 그릴 것들(병원·아기 카드 얼굴, 인사 띠 친구, 오늘의 놀이)
   window.APP.hubRedraw = () => window.APP.hubHooks.forEach(f => { try { f(); } catch (e) { console.error(e); } });
   let GREET = '';
@@ -3839,12 +3871,13 @@ Object.assign(ART, (() => {
   // ───── 따라쓰기 ─────
   const tr = { list: null, i: 0, from: '', si: 0, pts: [], prog: 0, down: false, last: null, hintT: 0, raf: 0, done: false };
   const tsvg = $('#tSvg');
+  const tStage = $('#tStage');
   function fitTrace() {
-    const r = $('#tStage').getBoundingClientRect(); if (!r.width || !r.height) return;
+    const r = tStage.getBoundingClientRect(); if (!r.width || !r.height) return; // 화면에서 빠졌으면(크기 0) 그냥 지나감
     const s = Math.floor(Math.min(r.width - 8, r.height - 8, 520));
     tsvg.style.width = tsvg.style.height = s + 'px';
   }
-  try { new ResizeObserver(fitTrace).observe($('#tStage')); } catch (e) { addEventListener('resize', fitTrace); }
+  try { new ResizeObserver(fitTrace).observe(tStage); } catch (e) { addEventListener('resize', fitTrace); }
 
   function openTrace(list, i, from) {
     Object.assign(tr, { list, i, from, si: 0, prog: 0, done: false, down: false });
@@ -3928,17 +3961,17 @@ Object.assign(ART, (() => {
     e.preventDefault();
     const p = tpt(e);
     if (dist(p, tr.pts[tr.prog]) > 50) { tone(300, .1); tr.hintT = performance.now(); return; }
-    tr.down = true; tr.last = p;
+    tr.down = true; tr.last = p; tr.pid = e.pointerId;
     try { tsvg.setPointerCapture(e.pointerId); } catch (_) {}
     advance(p);
   });
   tsvg.addEventListener('pointermove', e => {
-    if (!tr.down) return;
+    if (!tr.down || e.pointerId !== tr.pid) return; // 쓰는 손가락만 따라감(다른 손가락·손바닥이 닿아도 획이 튀지 않게)
     const p = tpt(e), l = tr.last, n = Math.ceil(dist(p, l) / 8);
     for (let k = 1; k <= n && tr.down; k++) advance([l[0] + (p[0] - l[0]) * k / n, l[1] + (p[1] - l[1]) * k / n]);
     tr.last = p;
   });
-  const up = () => { if (tr.down) { tr.down = false; tr.hintT = performance.now() + 500; } };
+  const up = e => { if (tr.down && (!e || e.pointerId === tr.pid)) { tr.down = false; tr.hintT = performance.now() + 500; } };
   tsvg.addEventListener('pointerup', up); tsvg.addEventListener('pointercancel', up);
 
   function finishStroke() {
@@ -4178,7 +4211,7 @@ const FLAGS = (() => {
   const praise = () => { const L = PRAISE.slice(), n = window.APP.nameSubj && window.APP.nameSubj(); if (n) L.push(n + ' 최고!'); return L[Math.random() * L.length | 0]; };
   const body = $('#gBody');
   const epoch = () => window.APP.epoch(), live = my => window.APP.epoch() === my;
-  let cleanup = null, sayLine = '';
+  let cleanup = null, sayLine = '', memFit = null;
 
   // ───── 공통 ─────
   function open(title, render) {
@@ -4308,14 +4341,14 @@ const FLAGS = (() => {
     // 8회차: 화면에 맞춰 칸 수를 골라 카드를 가장 크게(전에는 늘 3·4칸 고정이라 휴대폰에서 위아래가 비고 카드가 작았음)
     if (!flag) {
       const fit = () => {
-        if (!grid.isConnected) return removeEventListener('resize', fit);
+        if (!grid.isConnected) { if (memFit === fit) memFit = null; return removeEventListener('resize', fit); }
         const W = body.clientWidth, H = body.clientHeight - 8, gap = 10, cnt = cards.length;
         let best = cols, bw = 0;
         for (let c = 2; c <= 6; c++) { const r = Math.ceil(cnt / c); if (r * c - cnt >= c) continue;
           const w = Math.min((W - gap * (c - 1)) / c, (H - gap * (r - 1)) / r * .75, 200); if (w > bw + 1) { bw = w; best = c; } }
         grid.style.gridTemplateColumns = `repeat(${best}, minmax(0, 1fr))`; grid.style.width = Math.floor(best * bw + gap * (best - 1)) + 'px';
       };
-      fit(); addEventListener('resize', fit);
+      fit(); if (memFit) removeEventListener('resize', memFit); memFit = fit; addEventListener('resize', fit); // 전 판 것은 떼고 붙임(판마다 하나씩 쌓이던 것)
     }
     say('같은 그림 두 개를 찾아요!');
   }
@@ -4516,8 +4549,9 @@ const FLAGS = (() => {
       });
       $('#sgListen').onclick = async () => {
         if (!song || demo) return; demo = true; const sg = song;
-        for (const i of sg[1]) { if (song !== sg || $('#game').hidden) break; bars[i].classList.add('next'); hit(i); await W(600); bars[i].classList.remove('next'); }
-        demo = false; mark();
+        // 실로폰을 나가면(다른 놀이도 같은 #game 화면을 씀) 건반이 화면에서 빠지므로 그걸로 멈춤
+        for (const i of sg[1]) { if (song !== sg || $('#game').hidden || !bars[0].isConnected) break; bars[i].classList.add('next'); hit(i); await W(600); bars[i].classList.remove('next'); }
+        demo = false; if (bars[0].isConnected) mark();
       };
       cleanup = () => { song = null; ro2.disconnect(); };
       say('실로폰을 쳐 봐요!');
@@ -5229,7 +5263,9 @@ const PLAY = (() => {
     const onMove = e => { if (!ctx.ch || !ctx.live()) return; ctx.lastAct = performance.now(); const p = toScene(ctx, e.clientX, e.clientY - (ctx.dragging ? OFF : 0)); if (p[0] > -40 && p[0] < 440 && p[1] > -40 && p[1] < 520) ctx.ch.look(p); };
     body.addEventListener('pointerdown', onDown);
     addEventListener('pointermove', onMove, { passive: true });
-    ctx.cleanup = () => { removeEventListener('pointermove', onMove); hideHint(ctx); ctx.hand && ctx.hand.kill(); };
+    // 장면을 바꿀 때 앞 장면이 건 리스너를 모두 뗌. #gBody 는 계속 쓰는 요소라, 여기 건 pointerdown 을 안 떼면
+    // 장면을 열 때마다 하나씩 쌓이고 그 리스너가 옛 장면(SVG·캐릭터)을 통째로 붙잡아 메모리가 계속 늘었음
+    ctx.cleanup = () => { body.removeEventListener('pointerdown', onDown); removeEventListener('pointermove', onMove); hideHint(ctx); ctx.hand && ctx.hand.kill(); ctx._off && ctx._off(); };
     lastCtx = ctx;
     return ctx;
   }
@@ -5764,6 +5800,7 @@ const PLAY = (() => {
         ctx.stageTap = p => { if (dist(p, s.at) > (s.r || 110)) return false; sfx('pat'); ctx.ch && (ctx.ch.squash(.35), ctx.ch.swing(.18 * (p[0] < 200 ? 1 : -1))); add(.7, p); return true; };
         const down = e => { if (!e.isPrimary || e.target.closest('.ptray')) return; pid = e.pointerId; lastX = null; };
         const mv = e => {
+          if (!ctx.live()) return cleanup(); // 도중에 놀이를 나갔으면 창에 건 리스너를 뗌(안 그러면 판마다 2개씩 남음)
           if (e.pointerId !== pid) return; const p = toScene(ctx, e.clientX, e.clientY);
           if (lastX === null) { lastX = p[0]; return; }
           const dx = p[0] - lastX; lastX = p[0]; travel += Math.abs(dx);
@@ -5771,9 +5808,10 @@ const PLAY = (() => {
           const nd = Math.sign(dx);
           if (nd && nd !== dir && travel > 30) { dir = nd; travel = 0; add(1, p); }
         };
-        const upH = e => { if (e.pointerId === pid) pid = null; };
-        ctx.svg.addEventListener('pointerdown', down); addEventListener('pointermove', mv); addEventListener('pointerup', upH);
-        const cleanup = () => { ctx.svg.removeEventListener('pointerdown', down); removeEventListener('pointermove', mv); removeEventListener('pointerup', upH); };
+        const upH = e => { if (!ctx.live()) return cleanup(); if (e.pointerId === pid) pid = null; };
+        ctx.svg.addEventListener('pointerdown', down); addEventListener('pointermove', mv); addEventListener('pointerup', upH); addEventListener('pointercancel', upH);
+        const cleanup = () => { ctx.svg.removeEventListener('pointerdown', down); removeEventListener('pointermove', mv); removeEventListener('pointerup', upH); removeEventListener('pointercancel', upH); if (ctx._off === cleanup) ctx._off = null; };
+        ctx._off = cleanup;
       });
     },
     wait(ctx, s) { return W(s.ms || 800); },
@@ -6890,12 +6928,14 @@ const PLAY = (() => {
     // 병원놀이·아기방: 코드 속 문장을 모아 녹음 목록에 넣기
     const src = [...document.scripts].map(s => s.textContent).join('\n');
     const grab = re => { let m; while ((m = re.exec(src))) add(m[1]); };
-    grab(/say:\s*'([^'$]+)'/g); grab(/say\('([^'$]+)'\)/g); grab(/msg:\s*'([^'$]+)'/g); grab(/done\(c2?, '([^']+)'/g); grab(/intro:\s*'([^']+)'/g);
+    grab(/say:\s*'([^'$]+)'/g); grab(/say\('([^'$]+)'\)/g); grab(/msg:\s*'([^'$]+)'/g); grab(/done\(c2?, '([^']+)'/g); grab(/intro:\s*'([^']+)'/g); grab(/bottleStep\('([^']+)'/g);
     grab(/\['[a-zA-Z]+',\s*'([가-힣 ]+)'\]/g);
     (D.HOSP ? D.HOSP.lines : []).concat(D.BABY ? D.BABY.lines : []).forEach(add);
     ['다 나았어요! 고마워요!', '반짝이는 별을 받았어요!'].forEach(add);
     const seen = new Map(); L.forEach(s => { const k = SND.key(s); if (k && !seen.has(k)) seen.set(k, s); });
-    document.body.innerHTML = `<pre id="lines">${JSON.stringify([...seen.entries()])}</pre>`;
+    // 뒤따르는 파일(scene·quest·parent)의 초기화가 끝난 뒤 화면을 목록으로 바꿈(바로 바꾸면 그 파일들이 없는 요소를 찾다 예외)
+    const out = () => { document.body.innerHTML = `<pre id="lines">${JSON.stringify([...seen.entries()])}</pre>`; };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', out); else setTimeout(out, 0);
   }
 })();
 
@@ -7019,7 +7059,7 @@ const PLAY = (() => {
     };
     // 스티커 칸: 톡 누르면 판 가운데쯤에 붙고, 위로 끌면 손가락을 따라와 놓은 자리에 붙음(옆으로 밀면 칸이 넘어감)
     const tray = body.querySelector('.sctray');
-    tray.addEventListener('pointerdown', e => { const b = e.target.closest('.sc-s'); if (!b) return; drag = { b, i: +b.dataset.i, id: e.pointerId, x: e.clientX, y: e.clientY, ghost: null, mouse: e.pointerType === 'mouse' }; skipClick = false; });
+    tray.addEventListener('pointerdown', e => { const b = e.target.closest('.sc-s'); if (!b) return; if (drag && drag.ghost) return; /* 끄는 중에 다른 손가락이 칸을 눌러도 무시(전에는 끌던 스티커 그림이 화면에 남았음) */ drag = { b, i: +b.dataset.i, id: e.pointerId, x: e.clientX, y: e.clientY, ghost: null, mouse: e.pointerType === 'mouse' }; skipClick = false; });
     tray.addEventListener('click', e => {
       const b = e.target.closest('.sc-s'); if (!b || skipClick) { skipClick = false; return; }
       const n = itemsG.children.length; stick(+b.dataset.i, 110 + (n * 67) % 180, 150 + (n * 97) % 190);
@@ -7057,7 +7097,7 @@ const PLAY = (() => {
   const GROUPS = [['color', 'hangul', 'number'], ['hospital', 'baby'], ['memory', 'shadow', 'xylo', 'mole', 'puzzle', 'animal', 'shapes']];
   const FIRST = ['color', 'hospital', 'mole']; // 첫날: 처음 5분 길잡이
   const day = window.APP.day;
-  const card = g => document.querySelector(`.hub-card[data-g="${g}"]`);
+  const card = g => typeof g === 'string' && /^[a-z]+$/.test(g) ? document.querySelector(`.hub-card[data-g="${g}"]`) : null; // 깨진 저장본의 이상한 글자가 선택자를 깨뜨리지 않게
   const ok = q => q && Array.isArray(q.list) && q.list.length === 3 && q.list.every(card) && q.got && typeof q.got === 'object';
 
   function quest() {
@@ -7211,7 +7251,8 @@ const PLAY = (() => {
         $('#mNo').onclick = closeModal;
         $('#mYes').onclick = () => {
           const keep = { sound: S.sound, music: S.music, name: S.name, welcomed: true };
-          try { indexedDB.deleteDatabase('banjjak'); } catch (e) {}
+          // 내 그림 저장소 비우기. 전에는 저장소를 통째로 지우라고 했는데, 열려 있는 연결 때문에 바로 지워지지 않고 미뤄짐(브라우저마다 다름)
+          if (window.APP.clearImages) window.APP.clearImages(); else { try { indexedDB.deleteDatabase('banjjak'); } catch (e) {} }
           for (const k of Object.keys(S)) delete S[k];
           Object.assign(S, { stars: 0, done: {}, pics: {}, gallery: [], seenStk: 0, hosp: {}, traced: {}, best: {}, baby: { kind: null, toys: [], at: {} }, quest: null, days: {}, lv: {}, scene: null }, keep);
           flush(); closeModal(); $('#hubStars').textContent = 0; toast('기록을 지웠어요'); draw();

@@ -1,5 +1,5 @@
 // 오프라인에서도 열리도록 캐시. 그림을 고친 뒤 배포할 때는 VERSION 숫자를 올린다.
-const VERSION = 'banjjak-28';
+const VERSION = 'banjjak-29';
 // 목소리·동물 소리(v/, a/ 약 8MB)는 판이 바뀌어도 그대로라 따로 둔다. 판을 올릴 때마다 다시 받지 않게.
 const MEDIA = 'banjjak-media-1';
 const isMedia = u => /\/(v|a)\/[^/]+\.m4a$/.test(u);
